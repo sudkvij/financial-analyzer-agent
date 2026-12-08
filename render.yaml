@@ -1,0 +1,52 @@
+# Render Blueprint for the Financial Health Analyzer API.
+# One web service built from the repo's Dockerfile: the same image CI builds and smoke-tests.
+# Render asks for the three secrets at the bottom when the Blueprint is first made, and keeps them.
+# Their values never go in this file.
+services:
+  - type: web
+    name: financial-analyzer
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    # Free instances have 512 MB RAM (the app idles at ~175 MB) and sleep after 15 minutes without
+    # traffic, which drops in-memory jobs. Move to a paid plan (e.g. starter) for real use.
+    plan: free
+    # Render can't move a service to another region once it exists. The OpenAI and Financial
+    # Modeling Prep APIs the agents call are US-hosted, so a US region keeps analyses fastest.
+    region: virginia
+    # Deploy a new commit on main only after the CI workflow's checks pass.
+    autoDeployTrigger: checksPass
+    # Exactly one instance: analysis jobs are held in process memory (src/financial_analyzer/jobs.py).
+    # Scale out only after moving the job store to Redis or a database.
+    numInstances: 1
+    # Unauthenticated liveness endpoint; POST/GET /analyses need an X-API-Key header.
+    healthCheckPath: /healthz
+    # Render sets PORT and the Dockerfile's uvicorn command listens on it.
+    envVars:
+      # prod refuses to start unless API_KEYS is set, so the API is never left open.
+      - key: ENVIRONMENT
+        value: prod
+      - key: LOG_LEVEL
+        value: INFO
+      # Model used by all five agents.
+      - key: LLM_MODEL
+        value: gpt-4o
+      # Analyses running at once on this instance (OpenAI/FMP rate limits and free-plan memory).
+      - key: MAX_CONCURRENCY
+        value: "2"
+      # Requests beyond this many queued/running analyses get 429.
+      - key: MAX_PENDING_JOBS
+        value: "20"
+      # Hard limit per analysis, in seconds.
+      - key: ANALYSIS_TIMEOUT_S
+        value: "300"
+      # Evaluator-optimizer review of the final report (adds LLM calls per analysis).
+      - key: ENABLE_EVALUATOR
+        value: "false"
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: FINANCIAL_MODELING_PREP_API_KEY
+        sync: false
+      # Comma-separated keys clients send in the X-API-Key header.
+      - key: API_KEYS
+        sync: false

@@ -1,0 +1,92 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Lint and test
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.12"
+          enable-cache: true
+          cache-dependency-glob: |
+            requirements.lock
+            pyproject.toml
+
+      # Install the exact pins the container uses, then the package and dev tools.
+      - name: Install dependencies
+        run: |
+          uv venv
+          uv pip install -r requirements.lock
+          uv pip install -e ".[dev]" -c requirements.lock
+
+      - name: Lint
+        run: uv run --no-sync ruff check src tests
+
+      - name: Test
+        run: uv run --no-sync pytest -q
+
+  docker:
+    name: Build and smoke-test image
+    needs: test
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: false
+          load: true
+          tags: financial-analyzer:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # Dummy secrets: the service must start and answer /healthz without
+      # making any OpenAI or FMP calls.
+      - name: Start container
+        run: |
+          docker run -d --name app -p 8080:8080 \
+            -e OPENAI_API_KEY=sk-ci -e FINANCIAL_MODELING_PREP_API_KEY=ci \
+            -e ENVIRONMENT=prod -e API_KEYS=ci-key \
+            financial-analyzer:ci
+
+      - name: Health check
+        run: |
+          for i in $(seq 1 30); do
+            if curl -fsS http://localhost:8080/healthz; then echo; break; fi
+            sleep 1
+          done
+          curl -fsS http://localhost:8080/healthz
+          # Auth is enforced in prod mode.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/analyses \
+            -H 'Content-Type: application/json' -d '{"ticker":"AAPL"}')
+          test "$code" = "401"
+          # Bad input is rejected before any agent runs.
+          code=$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:8080/analyses \
+            -H 'X-API-Key: ci-key' -H 'Content-Type: application/json' -d '{"ticker":"not a ticker"}')
+          test "$code" = "422"
+
+      - name: Container logs
+        if: always()
+        run: docker logs app || true

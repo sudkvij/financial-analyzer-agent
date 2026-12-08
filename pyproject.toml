@@ -28,6 +28,12 @@ financial-analyzer = "financial_analyzer.cli:main"
 [tool.setuptools.packages.find]
 where = ["src"]
 
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+filterwarnings = ["ignore::DeprecationWarning"]
+
 [tool.ruff]
 line-length = 100
 target-version = "py311"
